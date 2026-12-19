@@ -1,8 +1,6 @@
-;
 ; Hunter Adams (vha3@cornell.edu)
 ; VSync generation for VGA driver
 
-; Program name
 .program vsync
 .side_set 1 opt
 
@@ -10,42 +8,34 @@
 ; sync pulse: 2   lines
 ; back porch: 33  lines (perhaps we try 32, since that's easier)
 ; active for: 480 lines
-;
-; Code size could be reduced with side setting
 
-
-
-pull block                        ; Pull from FIFO to OSR (only once)
-.wrap_target                      ; Program wraps to here
+  pull block  ; Pull from FIFO to OSR (only once)
+.wrap_target ; Program wraps to here
 
 ; ACTIVE
-mov x, osr                        ; Copy value from OSR to x scratch register
+  mov x, osr ; Copy value from OSR to x scratch register
 activefront:
-    wait 1 irq 0                  ; Wait for hsync to go high
-    irq 1                         ; Signal that we're in active mode
-    jmp x-- activefront           ; Remain in active mode, decrementing counter
+  wait 1 irq 0        ; Wait for hsync to go high
+  irq 1               ; Signal that we're in active mode
+  jmp x-- activefront ; Remain in active mode, decrementing counter
 
 ; FRONTPORCH
-set y, 9                          ;
+  set y, 9
 frontporch:
-    wait 1 irq 0                  ;
-    jmp y-- frontporch            ;
+  wait 1 irq 0
+  jmp y-- frontporch
 
 ; SYNC PULSE
-set pins, 0                       ; Set pin low
-wait 1 irq 0                      ; Wait for one line
-wait 1 irq 0                      ; Wait for a second line
+  set pins, 0            ; Set pin low
+  wait 1 irq 0           ; Wait for one line
+  wait 1 irq 0           ; Wait for a second line
 
 ; BACKPORCH
-set y, 31                         ; First part of back porch into y scratch register (and delays a cycle)
-;set pins, 1                      ; Raise high for back porch (delaying a set cycle) - REPLACED WITH SIDESET
+  set y, 31              ; First part of back porch into y scratch register (and delays a cycle)
 backporch:
-    wait 1 irq 0   side 1         ; Wait for hsync to go high - SIDESET REPLACEMENT HERE
-    jmp y-- backporch             ; Remain in backporch, decrementing counter
-
-;wait 1 irq 0                      ; Wait for final (33rd) backporch line (eliminated)
-
-.wrap                             ; Program wraps from here
+  wait 1 irq 0 side 1    ; Wait for hsync to go high while raising vsync
+  jmp y-- backporch      ; Remain in backporch, decrementing counter
+.wrap
 
 
 
@@ -59,7 +49,7 @@ static inline void vsync_program_init(PIO pio, uint sm, uint offset, uint pin) {
     sm_config_set_sideset_pins(&c, pin);
 
     // Set clock division (div by 5 for 25 MHz state machine)
-    sm_config_set_clkdiv(&c, 6) ;
+    sm_config_set_clkdiv(&c, 12);
 
     // Set this pin's GPIO function (connect PIO to the pad)
     pio_gpio_init(pio, pin);

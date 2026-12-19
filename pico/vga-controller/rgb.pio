@@ -1,54 +1,50 @@
-;
 ; Hunter Adams (vha3@cornell.edu)
 ; RGB generation for VGA driver
 ; mod by Bruce Land for 16 colors
+; mod by cookie99999 for 256 colors
 
-; Program name
 .program rgb
 ; define the pixel hold times which depend on clock freq
-; pixel1hold should be 5 for 150 MHz  (4 for 125 MHz)
-; pixel2hold should be 3 for 150 MHz  (2 for 125 MHz)
-.define pixel1hold 5
-.define pixel2hold 3
+.define pixelhold 3 ; appropriate value for 150MHz
 .define PUBLIC vid_freq 250
 
-pull block 					; Pull from FIFO to OSR (only once)
-mov y, osr 					; Copy value from OSR to y scratch register
+  pull block ; initial counter value, put once at startup
+  mov y, osr ; save in Y
 .wrap_target
-
-set pins, 0 				; Zero RGB pins in blanking
-mov x, y 					; Initialize counter variable
-
-wait 1 irq 1 [3]			; Wait for vsync active mode (starts 5 cycles after execution)
+  mov pins, null ; Zero RGB pins in blanking
+  mov x, y ; Initialize counter variable
+  wait 1 irq 1 [3] ; Wait for vsync active mode (starts 5 cycles after execution)
 
 colorout:
-	pull block				; Pull color value
-	out pins, 4	[pixel1hold]	; Push out to pins (first pixel)
-	out pins, 4	[pixel2hold]	; Push out to pins (next pixel)
-	jmp x-- colorout		; Stay here thru horizontal active mode
-
+  pull block ; Pull color value
+  out pins, 8 [pixelhold]
+  jmp x-- colorout ; keep sending pixels for horiz. active time
 .wrap
 
 % c-sdk {
 static inline void rgb_program_init(PIO pio, uint sm, uint offset, uint pin) {
     pio_sm_config c = rgb_program_get_default_config(offset);
 
-    // Map the state machine's SET and OUT pin group to three pins, the `pin`
-    // parameter to this function is the lowest one. These groups overlap.
-    sm_config_set_set_pins(&c, pin, 4);
-    sm_config_set_out_pins(&c, pin, 4);
+    // the 8 rgb pins will be used for out. "pin" is the lowest gpio
+    sm_config_set_out_pins(&c, pin, 8);
+
+    sm_config_set_clkdiv(&c, 2);
 
     // longer FIFO to avoid bursty data
-    sm_config_set_fifo_join (&c, PIO_FIFO_JOIN_TX) ;
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX) ;
 
-    // Set this pin's GPIO function (connect PIO to the pad)
+    // init the gpios for pio
     pio_gpio_init(pio, pin);
     pio_gpio_init(pio, pin+1);
     pio_gpio_init(pio, pin+2);
     pio_gpio_init(pio, pin+3);
+    pio_gpio_init(pio, pin+4);
+    pio_gpio_init(pio, pin+5);
+    pio_gpio_init(pio, pin+6);
+    pio_gpio_init(pio, pin+7);
     
-    // Set the pin direction to output at the PIO (3 pins)
-    pio_sm_set_consecutive_pindirs(pio, sm, pin, 4, true);
+    // set all rgb pins to output
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 8, true);
 
     // Load our configuration, and jump to the start of the program
     pio_sm_init(pio, sm, offset, &c);

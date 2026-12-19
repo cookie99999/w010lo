@@ -5,19 +5,21 @@
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
 #include "hardware/clocks.h"
+#include "hardware/vreg.h"
 #include "hardware/structs/bus_ctrl.h"
 
 #include "dbus.pio.h"
 #include "vga_graphics.h"
 
-#define D0 6
-#define D1 7
-#define D2 8
-#define D3 9
-#define D4 10
-#define D5 11
-#define D6 12
-#define D7 13
+#define D0 2
+#define D1 3
+#define D2 4
+#define D3 5
+#define D4 6
+#define D5 7
+#define D6 8
+#define D7 9
+#define A1 10
 
 #define RWB 0
 #define CSB 1
@@ -25,19 +27,24 @@
 #define DTACK 27
 #define RESB 22
 
-static uint8_t dbus_buf[5120];
-static uint8_t *dbus_bufend = dbus_buf + sizeof(dbus_buf);
-volatile static uint8_t *dbus_rptr = dbus_buf;
-volatile static uint8_t *dbus_wptr = dbus_buf;
+static uint8_t cmd_buf[1024];
+static uint8_t data_buf[1024];
+static uint8_t *cmd_bufend = cmd_buf + sizeof(cmd_buf);
+volatile static uint8_t *cmd_rptr = cmd_buf;
+volatile static uint8_t *cmd_wptr = cmd_buf;
+static uint8_t *data_bufend = data_buf + sizeof(data_buf);
+volatile static uint8_t *data_rptr = data_buf;
+volatile static uint8_t *data_wptr = data_buf;
+
 static PIO dbus_pio;
 static uint dbus_sm;
 static uint dbus_offset;
 static uint dbus_pio_irq;
 
 volatile static bool cursor_state = false;
-extern unsigned char *framebuf;
-#define FBUF_SIZE 153600 * 2;
-volatile uint32_t fbuf_addr = 0;
+extern unsigned char framebuf[307200];
+#define FBUF_SIZE 307200;
+volatile uint32_t vram_addr = 0;
 volatile bool lores = false;
 volatile struct repeating_timer timer;
 extern char textcolor;
@@ -63,30 +70,58 @@ enum cmds {
 };
 
 static void __not_in_flash_func(read_dbus)(void) {
-  *dbus_wptr++ = dbus_pio->rxf[dbus_sm] >> 24;
+  uint32_t tmp = dbus_pio->rxf[dbus_sm] >> 23;
+  if (tmp & 0x100) // a1 ends up at bit 8
+    *data_wptr++ = (uint8_t)(tmp & 0xff);
+  else
+    *cmd_wptr++ = (uint8_t)(tmp & 0xff);
+  
   dbus_pio->irq = (1u << 0);
-  if (dbus_wptr >= dbus_bufend)
-    dbus_wptr = dbus_buf;
+  if (cmd_wptr >= cmd_bufend)
+    cmd_wptr = cmd_buf;
+  if (data_wptr >= data_bufend)
+    data_wptr = data_buf;
 }
 
-__attribute__((optimize("O0"))) bool get_dbus_byte(uint8_t *byte) {
-  if (dbus_rptr != dbus_wptr) {
-    *byte = *dbus_rptr++;
-    if (dbus_rptr >= dbus_bufend)
-      dbus_rptr = dbus_buf;
+__attribute__((optimize("O0"))) bool get_cmd_byte(uint8_t *byte) {
+  if (cmd_rptr != cmd_wptr) {
+    *byte = *cmd_rptr++;
+    if (cmd_rptr >= cmd_bufend)
+      cmd_rptr = cmd_buf;
     return true;
   }
   return false;
 }
 
-__attribute__((optimize("O0"))) uint8_t get_dbus_byte_blocking() {
-  while (dbus_rptr == dbus_wptr) {
+__attribute__((optimize("O0"))) uint8_t get_cmd_byte_blocking() {
+  while (cmd_rptr == cmd_wptr) {
     ;
   }
   uint8_t byte;
-  byte = *dbus_rptr++;
-  if (dbus_rptr >= dbus_bufend)
-    dbus_rptr = dbus_buf;
+  byte = *cmd_rptr++;
+  if (cmd_rptr >= cmd_bufend)
+    cmd_rptr = cmd_buf;
+  return byte;
+}
+
+__attribute__((optimize("O0"))) bool get_data_byte(uint8_t *byte) {
+  if (data_rptr != data_wptr) {
+    *byte = *data_rptr++;
+    if (data_rptr >= data_bufend)
+      data_rptr = data_buf;
+    return true;
+  }
+  return false;
+}
+
+__attribute__((optimize("O0"))) uint8_t get_data_byte_blocking() {
+  while (data_rptr == data_wptr) {
+    ;
+  }
+  uint8_t byte;
+  byte = *data_rptr++;
+  if (data_rptr >= data_bufend)
+    data_rptr = data_buf;
   return byte;
 }
 
@@ -103,13 +138,13 @@ bool toggle_cursor(__unused struct repeating_timer *t) {
 void vga_reset() {
   cur_state = TEXT_MODE;
   lores = false;
-  fbuf_addr = 0;
+  vram_addr = 0;
   cancel_repeating_timer(&timer);
-  fill_rect(0, 0, 640, 480, CYAN);
+  fill_rect(0, 0, 640, 480, 55);
   set_text_size(1);
   set_text_wrap(1);
   set_cursor(0, 0);
-  set_text_color(BLACK, CYAN);
+  set_text_color(BLACK, 55);
   add_repeating_timer_ms(500, toggle_cursor, NULL, &timer);
 }
 
@@ -118,7 +153,7 @@ void bitmap_task(uint8_t byte);
 
 void dbus_task(void) {
   uint8_t byte;
-  if (get_dbus_byte(&byte)) {
+  if (get_cmd_byte(&byte)) {
     if (byte == RESET) {
       vga_reset();
       return;
@@ -129,6 +164,33 @@ void dbus_task(void) {
       break;
     case BITMAP_MODE:
       bitmap_task(byte);
+      break;
+    default:
+      break;
+    }
+  }
+  if (get_data_byte(&byte)) {
+    switch (cur_state) {
+    case TEXT_MODE:
+      cancel_repeating_timer(&timer);
+      fill_rect(cursor_x, cursor_y, 6, 8, textbgcolor);
+      draw_char_cursor(byte);
+      add_repeating_timer_ms(500, toggle_cursor, NULL, &timer);
+      break;
+    case BITMAP_MODE:
+      if (lores) {
+	uint16_t y = (vram_addr / 128) * 5;
+	uint16_t x = (vram_addr % 128) * 5;
+	fill_rect(x, y, 5, 5, (byte >> 4) & 0x0f);
+	fill_rect(x+5, y, 5, 5, byte & 0x0f);
+	vram_addr += 2;
+	if (vram_addr >= (128 * 96))
+	  vram_addr = 0;
+      } else {
+	framebuf[vram_addr++] = byte;
+	if (vram_addr >= 640*480)
+	  vram_addr = 0;
+      }
       break;
     default:
       break;
@@ -158,10 +220,6 @@ void text_task(uint8_t byte) {
     fill_rect(cursor_x, cursor_y, 6 * textsize, 8 * textsize, textbgcolor);
     break;
   default:
-    cancel_repeating_timer(&timer);
-    fill_rect(cursor_x, cursor_y, 6, 8, textbgcolor);
-    draw_char_cursor(byte);
-    add_repeating_timer_ms(500, toggle_cursor, NULL, &timer);
     break;
   }
 }
@@ -170,11 +228,11 @@ void bitmap_task(uint8_t byte) {
   switch (byte) {
   case DRAW_PIXEL: //draw pixel xlo xhi ylo yhi color
     {
-      uint16_t x = (uint16_t)get_dbus_byte_blocking();
-      x = x | ((uint16_t)get_dbus_byte_blocking() << 8);
-      uint16_t y = (uint16_t)get_dbus_byte_blocking();
-      y = y | ((uint16_t)get_dbus_byte_blocking() << 8);
-      uint8_t color = get_dbus_byte_blocking();
+      uint16_t x = (uint16_t)get_data_byte_blocking();
+      x = x | ((uint16_t)get_data_byte_blocking() << 8);
+      uint16_t y = (uint16_t)get_data_byte_blocking();
+      y = y | ((uint16_t)get_data_byte_blocking() << 8);
+      uint8_t color = get_data_byte_blocking();
       draw_pixel(x, y, color);
     }
     break;
@@ -203,52 +261,59 @@ void bitmap_task(uint8_t byte) {
     {
       uint8_t color = byte & 0x0f;
       if (!lores) {
-	uint16_t y = (fbuf_addr / WIDTH) + 1;
-	uint16_t x = (fbuf_addr % WIDTH) + 1;
+	uint16_t y = (vram_addr / WIDTH) + 1;
+	uint16_t x = (vram_addr % WIDTH) + 1;
 	draw_pixel(x, y, color);
-	fbuf_addr++;
-	if (fbuf_addr >= (WIDTH * HEIGHT))
-	  fbuf_addr = 0;
+	vram_addr++;
+	if (vram_addr >= (WIDTH * HEIGHT))
+	  vram_addr = 0;
       } else {
-	uint16_t y = (fbuf_addr / 128) * 5;
-	uint16_t x = (fbuf_addr % 128) * 5;
+	uint16_t y = (vram_addr / 128) * 5;
+	uint16_t x = (vram_addr % 128) * 5;
 	fill_rect(x, y, 5, 5, color);
-	fbuf_addr++;
-	if (fbuf_addr >= (128 * 96))
-	  fbuf_addr = 0;
+	vram_addr++;
+	if (vram_addr >= (128 * 96))
+	  vram_addr = 0;
       }
-    }
-    break;
-  case WRITE_RAW: //byte
-    {
-      uint8_t byte = get_dbus_byte_blocking();
-      framebuf[fbuf_addr] = byte;
     }
     break;
   case DRAW_TRI: //draw_tri x1[2] y1[2] x2[2] y2[2] x3[2] y3[2] color
     {
-      uint16_t x1 = (uint16_t)get_dbus_byte_blocking();
-      x1 = x1 | ((uint16_t)get_dbus_byte_blocking() << 8);
-      uint16_t y1 = (uint16_t)get_dbus_byte_blocking();
-      y1 = y1 | ((uint16_t)get_dbus_byte_blocking() << 8);
+      uint16_t x1 = (uint16_t)get_data_byte_blocking();
+      x1 = x1 | ((uint16_t)get_data_byte_blocking() << 8);
+      uint16_t y1 = (uint16_t)get_data_byte_blocking();
+      y1 = y1 | ((uint16_t)get_data_byte_blocking() << 8);
       
-      uint16_t x2 = (uint16_t)get_dbus_byte_blocking();
-      x2 = x2 | ((uint16_t)get_dbus_byte_blocking() << 8);
-      uint16_t y2 = (uint16_t)get_dbus_byte_blocking();
-      y2 = y2 | ((uint16_t)get_dbus_byte_blocking() << 8);
+      uint16_t x2 = (uint16_t)get_data_byte_blocking();
+      x2 = x2 | ((uint16_t)get_data_byte_blocking() << 8);
+      uint16_t y2 = (uint16_t)get_data_byte_blocking();
+      y2 = y2 | ((uint16_t)get_data_byte_blocking() << 8);
       
-      uint16_t x3 = (uint16_t)get_dbus_byte_blocking();
-      x3 = x3 | ((uint16_t)get_dbus_byte_blocking() << 8);
-      uint16_t y3 = (uint16_t)get_dbus_byte_blocking();
-      y3 = y3 | ((uint16_t)get_dbus_byte_blocking() << 8);
-      uint8_t color = get_dbus_byte_blocking();
+      uint16_t x3 = (uint16_t)get_data_byte_blocking();
+      x3 = x3 | ((uint16_t)get_data_byte_blocking() << 8);
+      uint16_t y3 = (uint16_t)get_data_byte_blocking();
+      y3 = y3 | ((uint16_t)get_data_byte_blocking() << 8);
+      uint8_t color = get_data_byte_blocking();
       
       draw_tri(x1, y1, x2, y2, x3, y3, color);
     }
     break;
+  case SET_ADDR: //least significant -> most significant byte
+    {
+      uint32_t new_addr = 0;
+      uint8_t tmp = get_data_byte_blocking();
+      new_addr |= (uint32_t)tmp;
+      tmp = get_data_byte_blocking();
+      new_addr |= (uint32_t)tmp << 8;
+      tmp = get_data_byte_blocking();
+      new_addr |= (uint32_t)tmp << 16;
+      tmp = get_data_byte_blocking();
+      new_addr |= (uint32_t)tmp << 24;
+      vram_addr = new_addr;
+    }
   case CLEAR: //clear color
     {
-      uint8_t color = get_dbus_byte_blocking();
+      uint8_t color = get_data_byte_blocking();
       fill_rect(0, 0, 640, 480, color);
     }
     break;
@@ -445,10 +510,13 @@ void threed_demo() {
 }
 
 void main() {
-  set_sys_clock_khz(150000, true);
+  vreg_set_voltage(VREG_VOLTAGE_1_25);
+  sleep_ms(10);
+  set_sys_clock_khz(300000, true);
   stdio_init_all();
 
-  dbus_rptr = dbus_wptr = dbus_buf;
+  cmd_rptr = cmd_wptr = cmd_buf;
+  data_rptr = data_wptr = data_buf;
   dbus_pio = pio0;
   dbus_pio_irq = PIO0_IRQ_0;
   dbus_offset = pio_add_program(dbus_pio, &dbus_program);
@@ -461,11 +529,11 @@ void main() {
   pio_sm_set_enabled(dbus_pio, dbus_sm, true);
 
   init_VGA();
-  fill_rect(0, 0, 640, 480, CYAN);
+  fill_rect(0, 0, 640, 480, 55); //todo new defines with some basic colors
   set_text_size(1);
   set_text_wrap(1);
   set_cursor(0, 0);
-  set_text_color(BLACK, CYAN);
+  set_text_color(BLACK, 55);
 
   add_repeating_timer_ms(500, toggle_cursor, NULL, &timer);
 
