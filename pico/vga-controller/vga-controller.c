@@ -181,9 +181,8 @@ void dbus_task(void) {
       if (lores) {
 	uint16_t y = (vram_addr / 128) * 5;
 	uint16_t x = (vram_addr % 128) * 5;
-	fill_rect(x, y, 5, 5, (byte >> 4) & 0x0f);
-	fill_rect(x+5, y, 5, 5, byte & 0x0f);
-	vram_addr += 2;
+	fill_rect(x, y, 5, 5, byte);
+	vram_addr++;
 	if (vram_addr >= (128 * 96))
 	  vram_addr = 0;
       } else {

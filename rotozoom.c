@@ -1,11 +1,11 @@
 #include <stdint.h>
 #include <stddef.h>
-#include "image4.h"
+#include "image5.h"
 
 #define PICO_WRITE(x) (*((volatile uint8_t *)0xfa3001) = x)
 #define PICO_DATA_WRITE(x) (*((volatile uint8_t *)0xfa3003) = x)
 
-const uint16_t sinlut[360] = {
+const int16_t sinlut[360] = {
   0x0000, 0x0004, 0x0009, 0x000d, 0x0012, 0x0016, 0x001b, 0x001f, 
   0x0024, 0x0028, 0x002c, 0x0031, 0x0035, 0x003a, 0x003e, 0x0042, 
   0x0047, 0x004b, 0x004f, 0x0053, 0x0058, 0x005c, 0x0060, 0x0064, 
@@ -53,7 +53,7 @@ const uint16_t sinlut[360] = {
   0xffdc, 0xffe1, 0xffe5, 0xffea, 0xffee, 0xfff3, 0xfff7, 0xfffc
 };
 
-const uint16_t coslut[360] = {
+const int16_t coslut[360] = {
   0x0100, 0x0100, 0x0100, 0x0100, 0x00ff, 0x00ff, 0x00ff, 0x00fe, 
   0x00fe, 0x00fd, 0x00fc, 0x00fb, 0x00fa, 0x00f9, 0x00f8, 0x00f7, 
   0x00f6, 0x00f5, 0x00f3, 0x00f2, 0x00f1, 0x00ef, 0x00ed, 0x00ec, 
@@ -136,70 +136,37 @@ void prlong(unsigned int l) {
   prbyte((unsigned char)(l & 0xff));
 }
 
-void pico_draw_px(short x, short y, uint8_t color) {
-  PICO_WRITE(0x00);
-  PICO_WRITE((uint8_t)(x & 0xff));
-  PICO_WRITE((uint8_t)((x >> 8) & 0xff));
-  PICO_WRITE((uint8_t)(y & 0xff));
-  PICO_WRITE((uint8_t)((y >> 8) & 0xff));
-  PICO_WRITE(color);
-}
-
 int main() {
-  PICO_WRITE(0x03);
-
-  for (int i = 0; i < 640*480; i++) {
-    PICO_DATA_WRITE(image[i]);
-  }
-  //PICO_WRITE(0x01);
-  return 0;
-  PICO_WRITE(0x0e);
+  PICO_WRITE(0x03); // bitmap mode
+  PICO_WRITE(0x0e); // lowres mode
 
   uint16_t angle = 0;
 
   while (1) {
-    uint32_t c = coslut[angle];
-    uint32_t s = sinlut[angle];
-    for (uint32_t y = 0; y < 96; y++) {
-      for (uint32_t x = 0; x < 128; x += 2) {
-	uint32_t xf = x << 8;
-	uint32_t yf = y << 8;
-	uint32_t tmpa = xf * c;
-	uint32_t tmpb = yf * s;
+    int32_t c = coslut[angle];
+    int32_t s = sinlut[angle];
+    for (int32_t y = 0; y < 96; y++) {
+      for (int32_t x = 0; x < 128; x++) {
+	int32_t xf = x * s;
+	int32_t yf = y * s;
+	int32_t tmpa = xf * c;
+	int32_t tmpb = yf * s;
 	tmpa = (tmpa - tmpb);
 	//tmpa *= s;
-	uint16_t u = (uint16_t)(tmpa >> 16);
+	int16_t u = (int16_t)(tmpa >> 16);
 	u %= 32;
+	while (u < 0)
+	  u += 32;
 	tmpa = xf * s;
 	tmpb = yf * c;
 	tmpa = (tmpa + tmpb);
 	//tmpa *= s;
-	uint16_t v = (uint16_t)(tmpa >> 16);
+	int16_t v = (int16_t)(tmpa >> 16);
 	v %= 32;
+	while (v < 0)
+	  v += 32;
 	uint8_t byte;
-	if (u & 1)
-	  byte = (image[((v/2) * 32) + (u/2)] & 0x0f) << 4;
-	else
-	  image[((v/2) * 32) + (u/2)] & 0xf0;
-
-	xf = (x + 1) << 8;
-	yf = y << 8;
-	tmpa = xf * c;
-	tmpb = yf * s;
-	tmpa = (tmpa - tmpb);
-	//tmpa *= s;
-	u = (uint16_t)(tmpa >> 16);
-	u %= 32;
-	tmpa = xf * s;
-	tmpb = yf * c;
-	tmpa = (tmpa + tmpb);
-	//tmpa *= s;
-	v = (uint16_t)(tmpa >> 16);
-	v %= 32;
-	if (u & 1)
-	  byte |= image[((v/2) * 32) + (u/2)] & 0x0f;
-	else
-	  byte |= (image[((v/2) * 32) + (u/2)] & 0xf0) >> 4;
+	byte = image[(v * 32) + u];
 	
 	PICO_DATA_WRITE(byte);
       }
