@@ -1,8 +1,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-uint8_t buf_a[128*96];
-uint8_t buf_b[128*96];
+#define PICO_WRITE(x) (*((volatile uint8_t *)0xfa3001) = x)
+#define PICO_DATA_WRITE(x) (*((volatile uint8_t *)0xfa3003) = x)
+
+uint8_t buf_a[128][96];
+uint8_t buf_b[128][96];
 
 uint16_t prng_state;
 
@@ -55,51 +58,60 @@ void prlong(unsigned int l) {
 }
 
 int main() {
-  uint8_t *front = &buf_a[0];
-  uint8_t *back = &buf_b[0];
+  uint8_t (*front)[128][96] = &buf_a;
+  uint8_t (*back)[128][96] = &buf_b;
 
-  *((volatile uint8_t *)0xfa3001) = 0x03;
-  *((volatile uint8_t *)0xfa3001) = 0x0e;
+  PICO_WRITE(0x03); // bitmap mode
+  PICO_WRITE(0x0e); // low res mode
 
+  // timer data is at $0600
   while ((prng_state = *((volatile uint16_t *)0x000600)) == 0)
     ;
 
-  for (int i = 0; i < 128 * 96; i++) {
-    front[i] = ((rand16() >> 2) & 1) ? 0x8f : 0x80;
+  for (int y = 0; y < 96; y++) {
+    for (int x = 0; x < 128; x++) {
+      (*front)[x][y] = ((rand16() >> 2) & 1) ? 0xff : 0x00;
+    }
   }
 
   while (1) {
-    for (int i = 0; i < 128 * 96; i++) {
-      uint8_t neighbors = 0;
-      
-      if (i % 128 == 0) // left edge, wrap
-	neighbors += (front[i + 127] == 0x8f) ? 1 : 0;
-      else
-	neighbors += (front[i - 1] == 0x8f) ? 1 : 0;
+    for (uint8_t y = 0; y < 96; y++) {
+      for (uint8_t x = 0; x < 128; x++) {
+	uint8_t neighbors = 0;
+	
+	//left
+	neighbors += ((*front)[(x - 1) % 128][y] == 0xff) ? 1 : 0;
+	
+	//right
+	neighbors += ((*front)[(x + 1) % 128][y] == 0xff) ? 1 : 0;
 
-      if (i % 128 == 127) // right edge, wrap
-	neighbors += (front[i - 127] == 0x8f) ? 1 : 0;
-      else
-	neighbors += (front[i + 1] == 0x8f) ? 1 : 0;
+	//top
+	neighbors += ((*front)[x][(y - 1) % 96] == 0xff) ? 1 : 0;
+	
+	//bottom
+	neighbors += ((*front)[x][(y + 1) % 96] == 0xff) ? 1 : 0;
 
-      if (i < 128) // top edge, wrap
-	neighbors += (front[i + ((128*96) - (128 - i))] == 0x8f) ? 1 : 0;
-      else
-	neighbors += (front[i - 96] == 0x8f) ? 1 : 0;
+	//topleft
+	neighbors += ((*front)[(x - 1) % 128][(y - 1) % 96] == 0xff) ? 1 : 0;
 
-      if (i > 128 * 95) // bottom edge, wrap
-	neighbors += (front[0 + (i % 128)] == 0x8f) ? 1 : 0;
-      else
-	neighbors += (front[i + 96] == 0x8f) ? 1 : 0;
+	//topright
+	neighbors += ((*front)[(x + 1) % 128][(y - 1) % 96] == 0xff) ? 1 : 0;
 
-      if (front[i] == 0x8f)
-	back[i] = (neighbors == 2 || neighbors == 3) ? 0x8f : 0x80;
-      else
-	back[i] = (neighbors == 3) ? 0x8f : 0x80;
+	//bottomleft
+	neighbors += ((*front)[(x - 1) % 128][(y + 1) % 96] == 0xff) ? 1 : 0;
 
-      *((volatile uint8_t *)0xfa3001) = front[i];
+	//bottomright
+	neighbors += ((*front)[(x + 1) % 128][(y + 1) % 96] == 0xff) ? 1 : 0;
+	
+	if ((*front)[x][y] == 0xff)
+	  (*back)[x][y] = (neighbors == 2 || neighbors == 3) ? 0xff : 0x00;
+	else
+	  (*back)[x][y] = (neighbors == 3) ? 0xff : 0x00;
+
+	PICO_DATA_WRITE((*front)[x][y]);
+      }
     }
-    uint8_t *tmp = front;
+    uint8_t (*tmp)[128][96] = front;
     front = back;
     back = tmp;
   }
